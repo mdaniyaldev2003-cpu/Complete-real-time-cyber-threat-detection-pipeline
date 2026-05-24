@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Threat Intelligence Dashboard</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        :root {
+            --bg: #0a0e17;
+            --card-bg: #111827;
+            --border: #1e293b;
+            --text: #e2e8f0;
+            --muted: #94a3b8;
+            --accent: #3b82f6;
+            --danger: #ef4444;
+            --success: #22c55e;
+            --warning: #f59e0b;
+        }
+        body {
+            background: var(--bg);
+            color: var(--text);
+            font-family: 'Inter', sans-serif;
+            margin: 0;
+            padding: 20px;
+        }
+        .navbar {
+            background: var(--card-bg);
+            border-bottom: 1px solid var(--border);
+            padding: 15px 20px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 20px;
+            border-radius: 8px;
+        }
+        .live-badge {
+            background: var(--danger);
+            color: white;
+            padding: 4px 12px;
+            border-radius: 20px;
+            font-size: 0.8rem;
+            animation: pulse 1.5s infinite;
+            margin-left: 10px;
+        }
+        @keyframes pulse {
+            0% { opacity: 1; }
+            50% { opacity: 0.4; }
+            100% { opacity: 1; }
+        }
+        .card-custom {
+            background: var(--card-bg);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 20px;
+            color: var(--text);
+        }
+        .metric-value {
+            font-size: 2rem;
+            font-weight: bold;
+        }
+        .metric-label {
+            color: var(--muted);
+            font-size: 0.9rem;
+        }
+        .table-dark {
+            --bs-table-bg: #111827;
+            --bs-table-color: #e2e8f0;
+            --bs-table-border-color: #1e293b;
+        }
+        .table th {
+            color: #94a3b8;
+            border-bottom: 1px solid #1e293b;
+        }
+        .table td {
+            vertical-align: middle;
+        }
+        .attack-type {
+            padding: 3px 10px;
+            border-radius: 4px;
+            font-weight: 600;
+            font-size: 0.8rem;
+        }
+        .attack-sqli { background: #7e22ce; color: white; }
+        .attack-xss { background: #ea580c; color: white; }
+        .attack-dirtrav { background: #c2410c; color: white; }
+        .attack-bruteforce { background: #b91c1c; color: white; }
+        .chart-container {
+            position: relative;
+            height: 250px;
+            width: 100%;
+        }
+        .refresh-indicator {
+            font-size: 0.8rem;
+            color: var(--muted);
+        }
+    </style>
+</head>
+<body>
+    <!-- Navbar -->
+    <div class="navbar">
+        <h4 style="margin:0;">🛡️ Cyber Threat Dashboard <span class="live-badge">LIVE</span></h4>
+        <div class="refresh-indicator" id="lastUpdate">Last update: just now</div>
+    </div>
+
+    <!-- Summary Cards -->
+    <div class="row g-3 mb-4">
+        <div class="col-md-4">
+            <div class="card-custom">
+                <div class="metric-label">Attacks Today</div>
+                <div class="metric-value" id="totalAttacks">--</div>
+            </div>
+        </div>
+        <div class="col-md-4">
+            <div class="card-custom">
+                <div class="metric-label">Unique Attacker IPs</div>
+                <div class="metric-value" id="uniqueIps">--</div>
+            </div>
+        </div>
+        <div class="col-md-4">
+            <div class="card-custom">
+                <div class="metric-label">Top Attack Type</div>
+                <div class="metric-value" id="topAttack" style="font-size:1.2rem;">--</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Charts & Alerts Table -->
+    <div class="row g-3">
+        <div class="col-md-6">
+            <div class="card-custom">
+                <h5>📈 Attack Frequency (Last 30 min)</h5>
+                <div class="chart-container">
+                    <canvas id="timeChart"></canvas>
+                </div>
+            </div>
+        </div>
+        <div class="col-md-6">
+            <div class="card-custom">
+                <h5>🚨 Recent Alerts</h5>
+                <div style="max-height:300px; overflow-y:auto;">
+                    <table class="table table-dark table-sm">
+                        <thead>
+                            <tr>
+                                <th>Time</th>
+                                <th>IP</th>
+                                <th>Endpoint</th>
+                                <th>Attack</th>
+                            </tr>
+                        </thead>
+                        <tbody id="alertsBody"></tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // Global chart variable
+        let timeChart = null;
+
+        // Color mapping for attack types
+        function getAttackClass(type) {
+            if (type.includes('SQL')) return 'attack-sqli';
+            if (type.includes('XSS')) return 'attack-xss';
+            if (type.includes('Directory')) return 'attack-dirtrav';
+            if (type.includes('Brute')) return 'attack-bruteforce';
+            return '';
+        }
+
+        // Fetch and update all data
+        function refreshDashboard() {
+            // Summary
+            fetch('/api/summary')
+                .then(r => r.json())
+                .then(data => {
+                    document.getElementById('totalAttacks').textContent = data.total_attacks || 0;
+                    document.getElementById('uniqueIps').textContent = data.unique_ips || 0;
+                    document.getElementById('topAttack').textContent = data.top_attack || 'None';
+                });
+
+            // Alerts table
+            fetch('/api/alerts')
+                .then(r => r.json())
+                .then(rows => {
+                    let html = '';
+                    rows.forEach(row => {
+                        html += `<tr>
+                            <td>${row.ts}</td>
+                            <td>${row.ip}</td>
+                            <td>${row.endpoint.substring(0,30)}</td>
+                            <td><span class="attack-type ${getAttackClass(row.attack_type)}">${row.attack_type}</span></td>
+                        </tr>`;
+                    });
+                    document.getElementById('alertsBody').innerHTML = html;
+                });
+
+            // Time‑series chart
+            fetch('/api/timeseries')
+                .then(r => r.json())
+                .then(data => {
+                    const labels = data.map(d => d.minute);
+                    const values = data.map(d => d.count);
+                    const ctx = document.getElementById('timeChart').getContext('2d');
+                    if (timeChart) timeChart.destroy();
+                    timeChart = new Chart(ctx, {
+                        type: 'line',
+                        data: {
+                            labels: labels,
+                            datasets: [{
+                                label: 'Attacks per minute',
+                                data: values,
+                                borderColor: '#3b82f6',
+                                backgroundColor: 'rgba(59,130,246,0.1)',
+                                fill: true,
+                                tension: 0.2,
+                                pointRadius: 2
+                            }]
+                        },
+                        options: {
+                            responsive: true,
+                            maintainAspectRatio: false,
+                            scales: {
+                                y: { beginAtZero: true, grid: { color: '#1e293b' } },
+                                x: { grid: { color: '#1e293b' } }
+                            }
+                        }
+                    });
+                });
+
+            // Update last refresh
+            const now = new Date().toLocaleTimeString();
+            document.getElementById('lastUpdate').textContent = `Last update: ${now}`;
+        }
+
+        // Initial load + auto‑refresh every 10 seconds
+        refreshDashboard();
+        setInterval(refreshDashboard, 10000);
+    </script>
+</body>
+</html>

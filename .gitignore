@@ -1,0 +1,9 @@
+venv/
+__pycache__/
+*.pyc
+.env
+config/.env
+test_s3.py
+*.pem
+airflow-docker/logs/
+airflow-docker/plugins/
