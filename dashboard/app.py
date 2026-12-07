@@ -1,76 +1,108 @@
-from flask import Flask, render_template, jsonify
+import os
+from datetime import datetime
+
 import mysql.connector
-from datetime import datetime, timedelta
-from collections import Counter
+from flask import Flask, jsonify, render_template
+
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    # python-dotenv is optional; plain environment variables work too.
+    pass
 
 app = Flask(__name__)
 
+
 def get_db():
     return mysql.connector.connect(
-        host='127.0.0.1',
-        port=3306,
-        user='threat_user',
-        password='Dani@2003',
-        database='threat_db',
+        host=os.getenv('MYSQL_HOST', '127.0.0.1'),
+        port=int(os.getenv('MYSQL_PORT', '3306')),
+        user=os.getenv('MYSQL_USER'),
+        password=os.getenv('MYSQL_PASSWORD'),
+        database=os.getenv('MYSQL_DATABASE', 'threat_db'),
         use_pure=True
     )
+
+
+def run_query(sql, params=None, one=False):
+    """Run a SELECT and return dict rows. The connection is always closed."""
+    conn = get_db()
+    try:
+        cur = conn.cursor(dictionary=True)
+        cur.execute(sql, params)
+        return cur.fetchone() if one else cur.fetchall()
+    finally:
+        conn.close()
+
 
 @app.route('/')
 def index():
     return render_template('index.html')
 
+
 @app.route('/api/alerts')
 def api_alerts():
-    conn = get_db()
-    cur = conn.cursor(dictionary=True)
-    cur.execute("""
+    rows = run_query("""
         SELECT ip, ts, endpoint, attack_type, details
         FROM alerts
         ORDER BY created_at DESC
         LIMIT 20
     """)
-    rows = cur.fetchall()
     for row in rows:
-        row['ts'] = row['ts'].strftime('%H:%M:%S')
-        row['date'] = row['ts']  # for display
-    cur.close()
-    conn.close()
+        event_time = row['ts']
+        row['date'] = event_time.strftime('%Y-%m-%d')
+        row['ts'] = event_time.strftime('%H:%M:%S')
     return jsonify(rows)
+
 
 @app.route('/api/summary')
 def api_summary():
-    conn = get_db()
-    cur = conn.cursor(dictionary=True)
-    today = datetime.utcnow().strftime('%Y-%m-%d')
-    cur.execute("""
-        SELECT
-            (SELECT COUNT(*) FROM weblogs WHERE is_attack=1 AND DATE(ts)=%s) as total_attacks,
-            (SELECT COUNT(DISTINCT ip) FROM weblogs WHERE is_attack=1 AND DATE(ts)=%s) as unique_ips,
-            (SELECT attack_type FROM weblogs WHERE is_attack=1 AND DATE(ts)=%s GROUP BY attack_type ORDER BY COUNT(*) DESC LIMIT 1) as top_attack
-    """, (today, today, today))
-    summary = cur.fetchone()
-    if summary and summary['top_attack'] is None:
-        summary['top_attack'] = 'None'
-    cur.close()
-    conn.close()
+    # Time windows use processed_at (set by MySQL), so they always match
+    # MySQL's own clock regardless of the timezone used in the log timestamps.
+    summary = run_query("""
+        SELECT COUNT(*) AS total_attacks,
+               COUNT(DISTINCT ip) AS unique_ips
+        FROM weblogs
+        WHERE is_attack = 1
+          AND processed_at >= CURDATE()
+    """, one=True)
+    top = run_query("""
+        SELECT attack_type
+        FROM weblogs
+        WHERE is_attack = 1
+          AND processed_at >= CURDATE()
+        GROUP BY attack_type
+        ORDER BY COUNT(*) DESC
+        LIMIT 1
+    """, one=True)
+    summary['top_attack'] = top['attack_type'] if top else 'None'
     return jsonify(summary)
+
 
 @app.route('/api/timeseries')
 def api_timeseries():
-    conn = get_db()
-    cur = conn.cursor(dictionary=True)
-    # Attacks per minute for last 30 minutes
-    cur.execute("""
-        SELECT DATE_FORMAT(ts, '%%H:%%i') as minute, COUNT(*) as count
+    # Attacks per minute for the last 30 minutes.
+    # Minutes are bucketed as integers and formatted in Python, so the SQL
+    # needs no '%' format strings (which are easy to get wrong with the driver).
+    rows = run_query("""
+        SELECT UNIX_TIMESTAMP(processed_at) DIV 60 AS bucket,
+               COUNT(*) AS count
         FROM weblogs
-        WHERE is_attack=1 AND ts >= NOW() - INTERVAL 30 MINUTE
-        GROUP BY minute
-        ORDER BY minute
+        WHERE is_attack = 1
+          AND processed_at >= NOW() - INTERVAL 30 MINUTE
+        GROUP BY bucket
+        ORDER BY bucket
     """)
-    data = cur.fetchall()
-    cur.close()
-    conn.close()
+    data = [
+        {
+            'minute': datetime.fromtimestamp(int(r['bucket']) * 60).strftime('%H:%M'),
+            'count': r['count'],
+        }
+        for r in rows
+    ]
     return jsonify(data)
 
+
 if __name__ == '__main__':
-    app.run(debug=True, port=5000)
+    app.run(host='127.0.0.1', port=5000, debug=os.getenv('FLASK_DEBUG') == '1')
